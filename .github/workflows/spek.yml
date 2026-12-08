@@ -1,0 +1,74 @@
+name: Spek pages
+
+# Publishes the OpenSpec specs and changes as Spek pages on this fork's GitHub
+# Pages (docs/SPEK.md). A push that touches openspec/ publishes that branch's
+# page; anyone can also start it from the Actions tab. It runs only in the fork
+# natea/agentvillage, so it does nothing if merged upstream.
+on:
+  push:
+    branches: ["**"]
+    paths: ["openspec/**", ".github/workflows/spek.yml", "scripts/publish-spek-page.py"]
+  workflow_dispatch:
+
+# each job says what it may do
+permissions: {}
+
+# one publish at a time, none dropped
+concurrency:
+  group: spek-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'natea/agentvillage'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, for the changes' dates
+
+      - name: Build the Spek page
+        uses: spekhq/spek@ee22f6f099d9cfeee636ab4a86c31c43627463ed # v1.21.0
+        with:
+          spek-version: ee22f6f099d9cfeee636ab4a86c31c43627463ed # v1.21.0
+          title: "Agent Village - OpenSpec (${{ github.ref_name }})"
+          output-path: ${{ runner.temp }}/spek/spek.html
+
+      - name: Publish to gh-pages
+        env:
+          BRANCH: ${{ github.ref_name }}
+          PAGE: ${{ runner.temp }}/spek/spek.html
+          SITE: ${{ runner.temp }}/site
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rc=0
+          git ls-remote --exit-code --heads origin gh-pages >/dev/null || rc=$?
+          if [ "$rc" -eq 2 ]; then
+            # no gh-pages yet: start it, and require it still be absent when pushing
+            git init --quiet --initial-branch=gh-pages -- "$SITE"
+            git -C "$SITE" remote add origin "$(git remote get-url origin)"
+            git -C "$SITE" config http.https://github.com/.extraheader "$(git config --get http.https://github.com/.extraheader)"
+            lease="gh-pages:"
+          elif [ "$rc" -eq 0 ]; then
+            git fetch --quiet --depth=1 origin gh-pages
+            fetched="$(git rev-parse FETCH_HEAD)"
+            git worktree add --quiet --detach -- "$SITE" "$fetched"
+            git -C "$SITE" checkout --quiet -B gh-pages
+            lease="gh-pages:$fetched"
+          else
+            echo "couldn't read gh-pages (git ls-remote exited $rc); publishing nothing" >&2
+            exit 1
+          fi
+          python3 scripts/publish-spek-page.py "$BRANCH" "$PAGE" "$SITE" "Agent Village OpenSpec"
+          git -C "$SITE" add --all
+          if git -C "$SITE" rev-parse --verify --quiet HEAD >/dev/null; then
+            git -C "$SITE" commit --quiet --amend -m "Spek pages"
+          else
+            git -C "$SITE" commit --quiet -m "Spek pages"
+          fi
+          git -C "$SITE" push --quiet --force-with-lease="$lease" origin HEAD:refs/heads/gh-pages
